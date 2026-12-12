@@ -6,18 +6,7 @@ on:
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
-    inputs:
-      force_thunderstore:
-        description: Force re-publishing to Thunderstore
-        required: true
-        default: false
-        type: boolean
-      force_nuget:
-        description: Force re-publishing to NuGet
-        required: true
-        default: false
-        type: boolean
-    
+
 permissions:
   contents: write
   id-token: write
@@ -32,8 +21,7 @@ jobs:
       # when you are ready to publish your first release, change this to 'true'
       allow-release: 'true'
       is-new-version: ${{ !fromJSON(steps.needs-release.outputs.exists || 'true') }}
-      thunderstore-artifact-id: ${{ steps.thunderstore-artifact.outputs.artifact-id }}
-      nuget-artifact-id: ${{ steps.nuget-artifact.outputs.artifact-id }}
+      release-artifact-id: ${{ steps.release-artifact.outputs.artifact-id }}
 
     steps:
     - uses: actions/checkout@v7
@@ -43,25 +31,17 @@ jobs:
         dotnet-version: 10.x
     - name: Build
       run: dotnet build -c Release --verbosity normal
-    - name: Pack
-      run: dotnet pack -o nuget/
     - name: Get Version
       id: version
       run: |-
         VERSION=$(dotnet build FlintClawline.csproj -getProperty:Version)
         echo Version is $VERSION
         echo "version=$VERSION" >> $GITHUB_OUTPUT
-    - name: Upload thunderstore artifact
-      id: thunderstore-artifact
+    - name: Upload release artifact
+      id: release-artifact
       uses: actions/upload-artifact@v7
       with:
-        path: thunderstore/dist/*.zip
-        archive: false
-    - name: Upload nuget artifact
-      id: nuget-artifact
-      uses: actions/upload-artifact@v7
-      with:
-        path: nuget/*.nupkg
+        path: release/*.zip
         archive: false
     - name: Check if release needed
       id: needs-release
@@ -75,95 +55,7 @@ jobs:
       if: github.event_name == 'push' && steps.needs-release.outputs.exists == 'false'
       with:
         subject-path: |
-          thunderstore/dist/*.zip
-          nuget/*.nupkg
-
-  # Publish to Thunderstore to that users can install it
-  release-thunderstore:
-    needs:
-      - build
-      - secret-check
-    runs-on: ubuntu-latest
-    # thunderstore doesn't support prerelease versions in semver so if it was used we need to skip publishing
-    if: |
-      needs.secret-check.outputs.has-thunderstore-secret == 'true' &&
-      !contains(needs.build.outputs.version, '-') &&
-      (
-        (
-          github.event_name == 'push' &&
-          needs.build.outputs.allow-release == 'true' &&
-          needs.build.outputs.is-new-version == 'true'
-        ) ||
-        (
-          github.event_name == 'workflow_dispatch' &&
-          github.event.inputs.force_thunderstore == 'true'
-        )
-      )
-    # Do not substitute your Thunderstore API key in this workflow! Instead, add a secret to your repository.
-    # https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets
-    env:
-      THUNDERSTORE_API_KEY: ${{ secrets.THUNDERSTORE_API_KEY }}
-
-    steps:
-    - uses: actions/checkout@v7
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 9.x
-    - name: Restore tools
-      run: dotnet tool restore
-    - name: Download artifact
-      uses: actions/download-artifact@v8
-      with:
-        artifact-ids: ${{ needs.build.outputs.thunderstore-artifact-id }}
-        path: thunderstore/dist
-        skip-decompress: true
-    - name: Publish to Thunderstore
-      run: |-
-        dotnet tcli publish \
-          --config-path thunderstore/thunderstore.toml \
-          --file thunderstore/dist/*.zip \
-          --token $THUNDERSTORE_API_KEY
-
-  # Publish to NuGet so that other mods can depend on it in CI
-  release-nuget:
-    needs:
-      - build
-      - secret-check 
-    runs-on: ubuntu-latest
-    if: |
-      needs.secret-check.outputs.has-nuget-secret == 'true' && 
-      (
-        (
-          github.event_name == 'push' && 
-          needs.build.outputs.allow-release == 'true' && 
-          needs.build.outputs.is-new-version == 'true'
-        ) ||
-        (
-          github.event_name == 'workflow_dispatch' &&
-          github.event.inputs.force_nuget == 'true'
-        )
-      )
-    # Do not substitute your NuGet API key in this workflow! Instead, add a secret to your repository
-    # https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets
-    env:
-      NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-
-    steps:
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 9.x
-    - name: Download artifact
-      uses: actions/download-artifact@v8
-      with:
-        artifact-ids: ${{ needs.build.outputs.nuget-artifact-id }}
-        path: nuget/
-    - name: Publish to NuGet
-      run: |-
-        dotnet nuget push nuget/*.nupkg \
-          --api-key $NUGET_API_KEY \
-          --source https://api.nuget.org/v3/index.json
+          release/*.zip
 
   # Publish to GitHub releases to keep release history on the repository (needed for this workflow to work properly
   # but is also nice for multiple other reasons such as auto-tagging *after* a build success)
@@ -177,8 +69,8 @@ jobs:
     - name: Download artifact
       uses: actions/download-artifact@v8
       with:
-        artifact-ids: ${{ needs.build.outputs.thunderstore-artifact-id }}
-        path: thunderstore/dist
+        artifact-ids: ${{ needs.build.outputs.release-artifact-id }}
+        path: release
         skip-decompress: true
     - name: Release
       uses: softprops/action-gh-release@v3
@@ -190,12 +82,4 @@ jobs:
         body: |
           Build attested at ${{ needs.build.outputs.attestation-url }}
         files: |
-          thunderstore/dist/*.zip
-
-  secret-check:
-    runs-on: ubuntu-latest
-    outputs:
-      has-nuget-secret: ${{ secrets.NUGET_API_KEY != '' }}
-      has-thunderstore-secret: ${{ secrets.THUNDERSTORE_API_KEY != '' }}
-    steps:
-      - run: echo no-op
+          release/*.zip

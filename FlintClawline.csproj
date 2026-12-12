@@ -15,10 +15,6 @@
 
     <!-- Shortens and anonymizes paths in debug symbols relative to the project directory. Breakpoints will not work, however. -->
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/</PathMap>
-
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageIcon>icon.png</PackageIcon>
-    <RepositoryUrl>https://github.com/komi-juru/FlintClawline</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="BepInEx.Analyzers" Version="1.0.8" PrivateAssets="all" />
@@ -41,18 +37,17 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Folder Remove="thunderstore/temp;thunderstore/dist" />
-    <None Include="README.md" Pack="True" PackagePath="README.md" />
-    <None Include="thunderstore/icon.png" Pack="True" PackagePath="icon.png" />
+    <Folder Remove="release" />
   </ItemGroup>
 
   <Target Name="CopyAndPackageMod" AfterTargets="PostBuildEvent">
     <ItemGroup>
-      <Binaries Include="$(TargetPath)" LocalDir="/" PackDir="/" />
-      <Binaries Include="$(TargetDir)/$(TargetName).pdb" LocalDir="/" PackDir="/" />
+      <Binaries Include="$(TargetPath)" LocalDir="/" />
+      <Binaries Include="$(TargetDir)/$(TargetName).pdb" LocalDir="/" />
     </ItemGroup>
     <PropertyGroup>
-      <ThunderstoreDir>$(ProjectDir)/thunderstore</ThunderstoreDir>
+      <ReleaseDir>$(ProjectDir)/release</ReleaseDir>
+      <ReleaseZip>$(ReleaseDir)/komi-juru-$(AssemblyTitle)-$(Version).zip</ReleaseZip>
     </PropertyGroup>
 
     <!-- Local install -->
@@ -62,21 +57,15 @@
       Condition="'$(SilksongPluginsFolder)' != '' And Exists('$(SilksongPluginsFolder)')"
     />
 
-    <!-- Thunderstore packaging -->
-    <RemoveDir Directories="$(ThunderstoreDir)/temp;$(ThunderstoreDir)/dist" />
-    <MakeDir Directories="$(ThunderstoreDir)/temp" />
-    <Copy
-      SourceFiles="@(Binaries)"
-      DestinationFolder="$(ThunderstoreDir)/temp/%(Binaries.PackDir)"
+    <!-- GitHub release packaging: ship only the plugin assembly, no debug symbols -->
+    <RemoveDir Directories="$(ReleaseDir)/staging" />
+    <MakeDir Directories="$(ReleaseDir)/staging" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ReleaseDir)/staging" />
+    <ZipDirectory
+      SourceDirectory="$(ReleaseDir)/staging"
+      DestinationFile="$(ReleaseZip)"
+      Overwrite="true"
     />
-    <PropertyGroup>
-      <ThunderstorePkgVersion>$([System.String]::Copy($(Version)).Split('-')[0])</ThunderstorePkgVersion>
-    </PropertyGroup>
-    <Exec Command="dotnet tool restore" />
-    <Exec
-      Command="dotnet tcli build --config-path &quot;$(ThunderstoreDir)/thunderstore.toml&quot; --package-name &quot;$(AssemblyTitle)&quot; --package-version $(ThunderstorePkgVersion)"
-      StandardOutputImportance="High"
-      StandardErrorImportance="High"
-    />
+    <RemoveDir Directories="$(ReleaseDir)/staging" />
   </Target>
 </Project>
