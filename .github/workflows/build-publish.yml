@@ -34,7 +34,7 @@ jobs:
     - name: Get Version
       id: version
       run: |-
-        VERSION=$(dotnet build FlintClawline.csproj -getProperty:Version)
+        VERSION=$(dotnet build FlintTweaks.csproj -getProperty:Version)
         echo Version is $VERSION
         echo "version=$VERSION" >> $GITHUB_OUTPUT
     - name: Upload release artifact

@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 
-namespace Silksong.FlintClawline.Patches;
+namespace Silksong.FlintTweaks.Patches;
 
 internal static class ClawlineFlintslateState
 {
@@ -143,6 +143,16 @@ internal static class ClawlineFlintslatePatch
     private static void HeroControllerAwakePostfix(HeroController __instance)
     {
         ClawlineFlintslateState.RegisterHero(__instance);
+        ChargeSlashFxWatcher.Reset(__instance);
+        FlintstoneFxTweaks.Reset(__instance);
+    }
+
+    [HarmonyPostfix]
+    [HarmonyPatch(typeof(HeroController), "Update")]
+    private static void HeroControllerUpdatePostfix(HeroController __instance)
+    {
+        ChargeSlashFxWatcher.EnsureInitialized(__instance);
+        ChargeSlashFxWatcher.Tick();
     }
 
     [HarmonyPostfix]

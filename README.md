@@ -1,22 +1,15 @@
-# FlintClawline
+# FlintTweaks
 
-A Hollow Knight: Silksong mod that applies Flintslate's fire element effect to Clawline.
+A Hollow Knight: Silksong mod that improves Flintslate's fire effects and compatibility.
+
+## Features
+
+- **Clawline support** — Clawline now receives Flintslate's fire effect.
+- **Salt compatibility** — Flintslate and Salt Satchel now work together properly.
 
 ## Installation
 
 1. Install [BepInEx](https://github.com/BepInEx/BepInEx) for Silksong.
-2. Download `FlintClawline-<version>.zip` from the [latest release](https://github.com/komi-juru/FlintClawline/releases/latest).
-3. Extract `FlintClawline.dll` into `Hollow Knight Silksong/BepInEx/plugins/`.
+2. Download the latest release from [GitHub Releases](https://github.com/komi-juru/FlintTweaks/releases/latest).
+3. Extract `FlintTweaks.dll` into `Hollow Knight Silksong/BepInEx/plugins/`.
 4. Launch the game.
-
-## Building
-
-```sh
-dotnet build -c Release
-```
-
-The plugin is written to `bin/Release/netstandard2.1/FlintClawline.dll`, and a
-release-ready archive is produced at `release/FlintClawline-<version>.zip`.
-
-To have builds install straight into your game folder, create `SilksongPath.props`
-(see the comment in `FlintClawline.csproj`, or run `dotnet new silksongpath`).
