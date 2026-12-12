@@ -1,0 +1,85 @@
+name: Build
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      attestation-url: ${{ steps.attest.outputs.attestation-url }}
+      # when you are ready to publish your first release, change this to 'true'
+      allow-release: 'true'
+      is-new-version: ${{ !fromJSON(steps.needs-release.outputs.exists || 'true') }}
+      release-artifact-id: ${{ steps.release-artifact.outputs.artifact-id }}
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.x
+    - name: Build
+      run: dotnet build -c Release --verbosity normal
+    - name: Get Version
+      id: version
+      run: |-
+        VERSION=$(dotnet build FlintTweaks.csproj -getProperty:Version)
+        echo Version is $VERSION
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+    - name: Upload release artifact
+      id: release-artifact
+      uses: actions/upload-artifact@v7
+      with:
+        path: release/*.zip
+        archive: false
+    - name: Check if release needed
+      id: needs-release
+      uses: mukunku/tag-exists-action@v1.7.0
+      if: github.event_name == 'push'
+      with:
+        tag: v${{ steps.version.outputs.version }}
+    - name: Generate attestation
+      id: attest
+      uses: actions/attest@v4
+      if: github.event_name == 'push' && steps.needs-release.outputs.exists == 'false'
+      with:
+        subject-path: |
+          release/*.zip
+
+  # Publish to GitHub releases to keep release history on the repository (needed for this workflow to work properly
+  # but is also nice for multiple other reasons such as auto-tagging *after* a build success)
+  release-github:
+    needs:
+      - build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && needs.build.outputs.allow-release == 'true' && needs.build.outputs.is-new-version == 'true'
+
+    steps:
+    - name: Download artifact
+      uses: actions/download-artifact@v8
+      with:
+        artifact-ids: ${{ needs.build.outputs.release-artifact-id }}
+        path: release
+        skip-decompress: true
+    - name: Release
+      uses: softprops/action-gh-release@v3
+      with:
+        draft: false
+        generate_release_notes: true
+        fail_on_unmatched_files: true
+        tag_name: v${{ needs.build.outputs.version }}
+        body: |
+          Build attested at ${{ needs.build.outputs.attestation-url }}
+        files: |
+          release/*.zip
