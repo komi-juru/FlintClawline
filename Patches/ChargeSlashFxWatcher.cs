@@ -6,7 +6,8 @@ namespace Silksong.FlintTweaks.Patches;
 
 /// <summary>
 /// Watches every ParticleSystem under the hero's charge-slash attack objects
-/// ("Flintstone Charge Slash *") and extends the Flintslate ones the moment they start emitting.
+/// ("Flintstone Charge Slash *", "Poison Charge Slash *" etc.) and extends the
+/// Flintslate (fire) and Pollip Pouch (poison) ones the moment they start emitting.
 ///
 /// Detecting the burst this way keeps the tweak independent of which slash object the game
 /// happens to route through.
@@ -19,6 +20,8 @@ internal static class ChargeSlashFxWatcher
         public string Path = string.Empty;
         public bool WasLive;
         public bool IsFlintstone;
+        public bool IsPoison;
+        public bool IsTarget => IsFlintstone || IsPoison;
     }
 
     private static readonly List<Watch> Watches = new();
@@ -63,28 +66,32 @@ internal static class ChargeSlashFxWatcher
         ParticleSystem[] all = hero.GetComponentsInChildren<ParticleSystem>(true);
         foreach (ParticleSystem ps in all)
         {
-            if (!IsUnderFlintstoneChargeSlash(ps.transform, hero.transform))
+            if (!IsUnderAnyChargeSlash(ps.transform, hero.transform))
             {
                 continue;
             }
 
             bool isFlint = FlintstoneFxTweaks.IsFlintstoneTransform(ps.transform);
+            bool isPoison = FlintstoneFxTweaks.IsPoisonTransform(ps.transform);
+
+            // Track every charge-slash system (not just fire/poison) so the debug log
+            // reveals the exact poison object names if the guesses above miss. Only
+            // IsTarget watches get the detach fix in Tick.
             Watches.Add(new Watch
             {
                 Ps = ps,
                 Path = PathOf(ps.transform, hero.transform),
                 WasLive = false,
                 IsFlintstone = isFlint,
+                IsPoison = isPoison,
             });
         }
 
-        Log($"[Dbg] Watching {Watches.Count} systems; flint={CountFlint()}");
+        Log($"[Dbg] Watching {Watches.Count} systems; flint={CountFlint()} poison={CountPoison()} target={CountTarget()}");
         foreach (Watch w in Watches)
         {
-            if (w.IsFlintstone)
-            {
-                Log($"[Dbg]   flint: {w.Path}");
-            }
+            string kind = w.IsFlintstone ? "flint" : w.IsPoison ? "poison" : "other";
+            Log($"[Dbg]   {kind}: {w.Path}");
         }
     }
 
@@ -110,12 +117,43 @@ internal static class ChargeSlashFxWatcher
         return n;
     }
 
-    private static bool IsUnderFlintstoneChargeSlash(Transform start, Transform heroRoot)
+    private static int CountPoison()
+    {
+        int n = 0;
+        foreach (Watch w in Watches)
+        {
+            if (w.IsPoison)
+            {
+                n++;
+            }
+        }
+
+        return n;
+    }
+
+    private static int CountTarget()
+    {
+        int n = 0;
+        foreach (Watch w in Watches)
+        {
+            if (w.IsTarget)
+            {
+                n++;
+            }
+        }
+
+        return n;
+    }
+
+    private static bool IsUnderAnyChargeSlash(Transform start, Transform heroRoot)
     {
         Transform? cur = start;
         for (int depth = 0; cur != null && cur != heroRoot && depth < 64; depth++)
         {
-            if (cur.name.IndexOf("Flintstone Charge Slash", System.StringComparison.OrdinalIgnoreCase) >= 0)
+            string name = cur.name;
+            // Fire: "Flintstone Charge Slash *", Poison: likely "Poison Charge Slash *" or "Pollip Charge Slash *"
+            // We keep the old strict check for backward compat, but also accept generic "Charge Slash" to catch poison.
+            if (name.IndexOf("Charge Slash", System.StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;
             }
@@ -124,6 +162,12 @@ internal static class ChargeSlashFxWatcher
         }
 
         return false;
+    }
+
+    // Kept for backward compat - now delegates to generic check
+    private static bool IsUnderFlintstoneChargeSlash(Transform start, Transform heroRoot)
+    {
+        return IsUnderAnyChargeSlash(start, heroRoot);
     }
 
     /// <summary>Called every frame; extends the fire when a new burst appears.</summary>
@@ -146,13 +190,14 @@ internal static class ChargeSlashFxWatcher
 
             if (hasParticles && !w.WasLive)
             {
+                string kind = w.IsFlintstone ? "FLINT" : w.IsPoison ? "POISON" : "other";
                 Log(
-                    $"[Dbg] BURST {(w.IsFlintstone ? "FLINT" : "other")} '{w.Path}' count={count} "
+                    $"[Dbg] BURST {kind} '{w.Path}' count={count} "
                     + $"parent={(w.Ps.transform.parent == null ? "<null>" : w.Ps.transform.parent.name)} "
                     + $"space={w.Ps.main.simulationSpace} "
                     + $"life={w.Ps.main.startLifetime.constantMin:F2}..{w.Ps.main.startLifetime.constantMax:F2}");
 
-                if (w.IsFlintstone)
+                if (w.IsTarget)
                 {
                     FlintstoneFxTweaks.ApplyTo(w.Ps);
                     Log(
@@ -161,7 +206,7 @@ internal static class ChargeSlashFxWatcher
                         + $"parent={(w.Ps.transform.parent == null ? "<null>" : w.Ps.transform.parent.name)}");
                 }
             }
-            else if (!hasParticles && w.WasLive && w.IsFlintstone)
+            else if (!hasParticles && w.WasLive && w.IsTarget)
             {
                 Log(
                     $"[Dbg] DIED '{w.Path}' objectActive={w.Ps.gameObject.activeInHierarchy} "

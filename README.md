@@ -6,6 +6,8 @@ A Hollow Knight: Silksong mod that improves Flintslate's fire effects and compat
 
 - **Clawline support** — Clawline now receives Flintslate's fire effect.
 - **Salt compatibility** — Flintslate and Salt Satchel now work together properly.
+- **Pollip Pouch support** — With Pollip Pouch equipped, Clawline (and the Flintslate charge effect) deals poison damage instead of fire.
+- **Charge attack fix** — Flintslate fire (and Pollip Pouch poison) charge effects for Seafarer/Wanderer crests no longer cut off early; they now outlive the slash animation.
 
 ## Installation
 

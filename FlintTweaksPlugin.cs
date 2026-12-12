@@ -38,6 +38,7 @@ public partial class FlintTweaksPlugin : BaseUnityPlugin
         ChargeSlashFxWatcher.Enabled = FlintstoneFxTweaks.Enabled || LogParticles.Value;
         ChargeSlashFxWatcher.DebugLog = LogParticles.Value;
         ChargeSlashFxWatcher.Init(Logger);
+        ClawlineFlintslateState.Init(Logger, LogParticles.Value);
 
         if (!FlintstoneFxTweaks.Enabled)
         {

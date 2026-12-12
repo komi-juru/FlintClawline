@@ -5,15 +5,17 @@ using UnityEngine;
 namespace Silksong.FlintTweaks.Patches;
 
 /// <summary>
-/// Extends the Flintslate ("_flintstone") charge-attack fire particles so they outlive the
-/// slash object that spawns them.
+/// Extends the Flintslate ("_flintstone") fire and Pollip Pouch ("poison") charge-attack
+/// particles so they outlive the slash object that spawns them.
 ///
 /// Why this is needed: the charge slash particles only emit for ~0.28s, but the slash
 /// GameObject is disabled as soon as the animation ends. Because the particle systems are
 /// children of that object, every surviving particle is destroyed mid-flight
 /// (confirmed at runtime: ~28 particles were still alive when the parent was disabled).
+/// The same bug affects Pollip Pouch's poison effect, which also gets cut off for
+/// Seafarer/Wanderer crests.
 ///
-/// Fix: when a Flintslate particle burst starts, detach that system from its parent
+/// Fix: when a fire/poison particle burst starts, detach that system from its parent
 /// (switching to world simulation space) and scale up its lifetime and maxParticles. A runner
 /// MonoBehaviour re-parents it back once the burst has finished.
 ///
@@ -91,11 +93,11 @@ internal static class FlintstoneFxTweaks
     }
 
     /// <summary>
-    /// <summary>
-    /// True for a particle system belonging to a Flintslate charge slash, so the plain and
-    /// poison variants are left alone.
+    /// True for a particle system belonging to a Flintslate charge slash, so the plain
+    /// and unmodded variants are left alone. Kept for backward compat - now delegates to
+    /// <see cref="IsImbuementTransform"/>.
     /// </summary>
-    private static bool IsFlintstoneChargeFx(ParticleSystem ps) => IsFlintstoneTransform(ps.transform);
+    private static bool IsFlintstoneChargeFx(ParticleSystem ps) => IsImbuementTransform(ps.transform);
 
     /// <summary>
     /// Checks whether any ancestor is a Flintslate effect object.
@@ -117,6 +119,38 @@ internal static class FlintstoneFxTweaks
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Pollip Pouch (poison) uses a similar hierarchy. The exact object name is not
+    /// documented, but it contains "poison" or "pollip" in the ancestor chain. We check
+    /// both so the same detach fix that keeps fire alive also keeps poison alive for
+    /// Seafarer/Wanderer.
+    /// </summary>
+    internal static bool IsPoisonTransform(Transform start)
+    {
+        for (Transform? t = start; t != null; t = t.parent)
+        {
+            string name = t.name;
+            // Common patterns: "_poison", "poison", "pollip", "_pollip", "poison_pouch"
+            if (name.IndexOf("poison", System.StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("pollip", System.StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True for any imbuement-driven charge fx that suffers the same early-cull bug:
+    /// fire (Flintslate) and poison (Pollip Pouch). Salt doesn't need it but is harmless
+    /// to include.
+    /// </summary>
+    internal static bool IsImbuementTransform(Transform start)
+    {
+        return IsFlintstoneTransform(start) || IsPoisonTransform(start);
     }
 
     public static bool TryGetCrestSettings(string crest, out CrestSettings? settings)
@@ -179,6 +213,12 @@ internal static class FlintstoneFxTweaks
     public static void ApplyTo(ParticleSystem ps)
     {
         if (!Enabled || ps == null)
+        {
+            return;
+        }
+
+        // Only handle fire or poison imbuement particles - plain charge fx are left alone.
+        if (!IsImbuementTransform(ps.transform))
         {
             return;
         }
