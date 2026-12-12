@@ -47,13 +47,13 @@
     </ItemGroup>
     <PropertyGroup>
       <ReleaseDir>$(ProjectDir)/release</ReleaseDir>
-      <ReleaseZip>$(ReleaseDir)/komi-juru-$(AssemblyTitle)-$(Version).zip</ReleaseZip>
+      <ReleaseZip>$(ReleaseDir)/$(AssemblyTitle)-$(Version).zip</ReleaseZip>
     </PropertyGroup>
 
     <!-- Local install -->
     <Copy
       SourceFiles="@(Binaries)"
-      DestinationFolder="$(SilksongPluginsFolder)/komi-juru-$(AssemblyTitle)/%(Binaries.LocalDir)"
+      DestinationFolder="$(SilksongPluginsFolder)/$(AssemblyTitle)/%(Binaries.LocalDir)"
       Condition="'$(SilksongPluginsFolder)' != '' And Exists('$(SilksongPluginsFolder)')"
     />
 
