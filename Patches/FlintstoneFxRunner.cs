@@ -58,7 +58,9 @@ internal sealed class FlintstoneFxRunner : MonoBehaviour
 
     /// <summary>
     /// Releases a system early so the next slash can re-apply the multiplier to it. Called when
-    /// a fresh burst is detected on a system we were still holding.
+    /// a fresh burst is detected on a system we were still holding. The parked snapshot is
+    /// restored first: dropping the entry without restoring would make the next Apply capture
+    /// the holder as the system's "original" parent and orphan it there permanently.
     /// </summary>
     internal static void ReleaseNow(ParticleSystem ps)
     {
@@ -71,6 +73,7 @@ internal sealed class FlintstoneFxRunner : MonoBehaviour
         {
             if (_instance._tracked[i].Snapshot.Ps == ps)
             {
+                FlintstoneFxTweaks.Restore(_instance._tracked[i].Snapshot);
                 _instance._tracked.RemoveAt(i);
             }
         }
@@ -113,6 +116,14 @@ internal sealed class FlintstoneFxRunner : MonoBehaviour
             }
 
             t.Elapsed += Time.deltaTime;
+
+            // Overlapping bursts: while particles from a later swing are still alive, hold
+            // the deadline open so we never restore (re-parent + reset lifetime) mid-burst.
+            if (ps.particleCount > 0)
+            {
+                t.Elapsed = 0f;
+                continue;
+            }
 
             // Wait until well past the extended lifetime before restoring. Checking IsAlive
             // alone is unreliable: the particle count briefly hits zero between bursts, and

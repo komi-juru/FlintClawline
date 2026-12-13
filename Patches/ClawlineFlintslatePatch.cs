@@ -5,6 +5,7 @@ using System.Text;
 using BepInEx.Logging;
 using GlobalSettings;
 using HarmonyLib;
+using HutongGames.PlayMaker;
 using UnityEngine;
 
 namespace Silksong.FlintTweaks.Patches;
@@ -13,22 +14,56 @@ internal static class ClawlineFlintslateState
 {
     private sealed class ClawlineTargets
     {
-        public DamageEnemies? HarpoonDamager { get; }
-        public DamageEnemies? HarpoonDashDamager { get; }
-        public tk2dSprite? NeedleSprite { get; }
-        public Color OriginalNeedleColor { get; }
+        public DamageEnemies? HarpoonDamager { get; private set; }
+        public DamageEnemies? HarpoonDashDamager { get; private set; }
+        public tk2dSprite? NeedleSprite { get; private set; }
+        public Color OriginalNeedleColor { get; private set; }
 
         public ClawlineTargets(HeroController hero)
         {
-            HarpoonDamager = FindChildComponent<DamageEnemies>(hero.transform, "Attacks/Harpoon Damager");
-            HarpoonDashDamager = FindChildComponent<DamageEnemies>(hero.transform, "Attacks/Harpoon Dash Damager");
-            NeedleSprite = FindChildComponent<tk2dSprite>(hero.transform, "Effects/Harpoon Needle");
-            OriginalNeedleColor = NeedleSprite != null ? NeedleSprite.color : Color.white;
+            RefreshMissing(hero);
+        }
+
+        /// <summary>
+        /// Re-resolves any target that was missing when the hero hierarchy was still
+        /// being populated at Awake. Returns true when something was newly found.
+        /// </summary>
+        public bool RefreshMissing(HeroController hero)
+        {
+            bool changed = false;
+            if (HarpoonDamager == null)
+            {
+                HarpoonDamager = FindChildComponent<DamageEnemies>(hero.transform, "Attacks/Harpoon Damager");
+                changed |= HarpoonDamager != null;
+            }
+
+            if (HarpoonDashDamager == null)
+            {
+                HarpoonDashDamager = FindChildComponent<DamageEnemies>(hero.transform, "Attacks/Harpoon Dash Damager");
+                changed |= HarpoonDashDamager != null;
+            }
+
+            if (NeedleSprite == null)
+            {
+                NeedleSprite = FindChildComponent<tk2dSprite>(hero.transform, "Effects/Harpoon Needle");
+                if (NeedleSprite != null)
+                {
+                    OriginalNeedleColor = NeedleSprite.color;
+                    changed = true;
+                }
+            }
+
+            return changed;
         }
     }
 
     private static readonly ConditionalWeakTable<HeroController, ClawlineTargets> HeroTargets = new();
     private static readonly ConditionalWeakTable<DamageEnemies, HeroController> DamagerOwners = new();
+
+    // Clawline use-moment Parry Thread Zap spawn: forward offset from the hero.
+    private const float ClawlineParryForwardOffset = 8f;
+    private static PlayMakerFSM? _harpoonDashFsm;
+    private static string? _lastHarpoonState;
 
     private static readonly FieldInfo? NailConfigsField =
         AccessTools.Field(typeof(HeroNailImbuement), "nailConfigs");
@@ -36,11 +71,20 @@ internal static class ClawlineFlintslateState
     private static readonly FieldInfo? PoisonDamageTicksField =
         AccessTools.Field(typeof(DamageEnemies), "poisonDamageTicks");
 
+    private static readonly FieldInfo? ZapDamageTicksField =
+        AccessTools.Field(typeof(DamageEnemies), "zapDamageTicks");
+
     private static readonly FieldInfo? DoesNotFlagsField =
         AccessTools.Field(typeof(DamageEnemies), "doesNotFlags");
 
     private static ManualLogSource? _log;
     private static string _lastDebugSignature = string.Empty;
+    private static string _lastSyncException = string.Empty;
+
+    // Authored poisonDamageTicks field values captured before the first override on
+    // each harpoon damager. OverridePoisonDamage writes that same field, so reading it
+    // back after a suppress cycle would permanently lose the vanilla value.
+    private static readonly System.Collections.Generic.Dictionary<DamageEnemies, int> VanillaPoisonFields = new();
 
     /// <summary>Set from [Debug] LogParticles in the config file.</summary>
     public static bool DebugLog { get; private set; }
@@ -54,6 +98,28 @@ internal static class ClawlineFlintslateState
     public static void RegisterHero(HeroController hero)
     {
         var targets = HeroTargets.GetValue(hero, static h => new ClawlineTargets(h));
+        targets.RefreshMissing(hero);
+        RegisterDamager(targets.HarpoonDamager, hero);
+        RegisterDamager(targets.HarpoonDashDamager, hero);
+        SyncClawlineImbuement(hero);
+    }
+
+    /// <summary>
+    /// Per-frame cheap retry for targets that were missing at Awake (hierarchy not yet
+    /// populated); re-syncs only when something was newly resolved.
+    /// </summary>
+    public static void RefreshMissingTargets(HeroController hero)
+    {
+        if (hero == null || !HeroTargets.TryGetValue(hero, out var targets))
+        {
+            return;
+        }
+
+        if (!targets.RefreshMissing(hero))
+        {
+            return;
+        }
+
         RegisterDamager(targets.HarpoonDamager, hero);
         RegisterDamager(targets.HarpoonDashDamager, hero);
         SyncClawlineImbuement(hero);
@@ -61,9 +127,22 @@ internal static class ClawlineFlintslateState
 
     public static void SyncForDamager(DamageEnemies damager)
     {
-        if (DamagerOwners.TryGetValue(damager, out var hero) && hero != null)
+        // Runs as a DamageEnemies.DoDamage prefix: a throw here would abort the hit.
+        try
         {
-            SyncClawlineImbuement(hero);
+            if (DamagerOwners.TryGetValue(damager, out var hero) && hero != null)
+            {
+                SyncClawlineImbuement(hero);
+            }
+        }
+        catch (Exception e)
+        {
+            string signature = $"{e.GetType().Name}: {e.Message}";
+            if (signature != _lastSyncException)
+            {
+                _lastSyncException = signature;
+                _log?.LogWarning($"[Dbg][Clawline] SyncForDamager exception: {signature}");
+            }
         }
     }
 
@@ -74,13 +153,19 @@ internal static class ClawlineFlintslateState
             return;
         }
 
+        // Volt-remapped presentation (vanilla Fire w/ Volt equipped): Clawline converts
+        // to lightning like plain nail - no poison/fire tag damage, zap ticks instead,
+        // pale-pink needle tint, and a Parry Thread Zap burst when thrown (TickHarpoonThrow).
+        bool voltRemapped = hero.NailImbuement != null
+            && VoltFilamentNailState.IsVoltRemappedFire(hero.NailImbuement, includeNailArt: false);
+
         if (TryResolveClawlineImbuement(hero, out NailElements element, out NailImbuementConfig? config))
         {
-            ApplyImbuement(targets, element, config);
+            ApplyImbuement(targets, element, config, voltRemapped);
         }
         else
         {
-            ApplyImbuement(targets, NailElements.None, null);
+            ApplyImbuement(targets, NailElements.None, null, voltRemapped: false);
         }
 
         LogDebugStateIfChanged(hero, targets);
@@ -194,17 +279,23 @@ internal static class ClawlineFlintslateState
         }
     }
 
-    private static void ApplyImbuement(ClawlineTargets targets, NailElements element, NailImbuementConfig? config)
+    private static void ApplyImbuement(
+        ClawlineTargets targets,
+        NailElements element,
+        NailImbuementConfig? config,
+        bool voltRemapped)
     {
         bool poisonImbued = config != null
             && (element == NailElements.Poison || element == NailElements.PoisonSalt);
 
-        ApplyToDamager(targets.HarpoonDamager, element, config, poisonImbued);
-        ApplyToDamager(targets.HarpoonDashDamager, element, config, poisonImbued);
+        ApplyToDamager(targets.HarpoonDamager, element, config, poisonImbued, voltRemapped);
+        ApplyToDamager(targets.HarpoonDashDamager, element, config, poisonImbued, voltRemapped);
 
         if (targets.NeedleSprite != null)
         {
-            targets.NeedleSprite.color = config != null ? config.NailTintColor : targets.OriginalNeedleColor;
+            targets.NeedleSprite.color = voltRemapped && config != null
+                ? VoltSlashFxState.PinkLightning
+                : config != null ? config.NailTintColor : targets.OriginalNeedleColor;
         }
     }
 
@@ -212,7 +303,8 @@ internal static class ClawlineFlintslateState
         DamageEnemies? damager,
         NailElements element,
         NailImbuementConfig? config,
-        bool poisonImbued)
+        bool poisonImbued,
+        bool voltRemapped)
     {
         if (damager == null)
         {
@@ -220,8 +312,98 @@ internal static class ClawlineFlintslateState
         }
 
         damager.NailElement = element;
-        damager.NailImbuement = config;
-        SyncDamagerPoisonTicks(damager, poisonImbued);
+        if (voltRemapped)
+        {
+            // Lightning conversion: strip the (remapped-poison) imbuement config so its
+            // poison tag/lag-hit effects never apply, suppress tool poison ticks, and
+            // let zap ticks be the only extra damage - exactly the plain-nail rule.
+            // Skill damagers with a representing tool keep vanilla's tool zap ticks via
+            // the getter; plain damagers get the configured tick count on the field.
+            damager.NailImbuement = null;
+            if (damager.RepresentingTool == null && ZapDamageTicksField != null)
+            {
+                int ticks = FlintTweaksPlugin.VoltNailDamageTicks?.Value
+                    ?? VoltFilamentNailState.DefaultDamageTicks;
+                ZapDamageTicksField.SetValue(damager, ticks);
+            }
+
+            SyncDamagerPoisonTicks(damager, suppressToolPoisonTicks: true);
+        }
+        else
+        {
+            damager.NailImbuement = config;
+            // The zap tick field is sticky: the volt branch writes the configured
+            // count into it, and the vanilla getter does not gate on the current
+            // element - so without resetting it here, Clawline keeps dealing
+            // lightning ticks after Flintslate's imbuement expires (runtime log:
+            // elem=None with zapGetter=1).
+            ZapDamageTicksField?.SetValue(damager, 0);
+            SyncDamagerPoisonTicks(damager, poisonImbued);
+        }
+    }
+
+    /// <summary>
+    /// Per-frame Clawline use detection: on entering the Harpoon Dash FSM's Throw state
+    /// (needle launch), spawn the Parry Thread Zap effect in front of the hero under
+    /// the Volt remap. Runs from the HeroController Update postfix alongside the
+    /// charge-slash watcher Tick.
+    /// </summary>
+    internal static void TickHarpoonThrow(HeroController hero)
+    {
+        try
+        {
+            if (hero == null)
+            {
+                return;
+            }
+
+            if (_harpoonDashFsm == null || _harpoonDashFsm.gameObject != hero.gameObject)
+            {
+                _harpoonDashFsm = null;
+                foreach (PlayMakerFSM fsm in hero.GetComponents<PlayMakerFSM>())
+                {
+                    if (fsm?.Fsm?.Name == "Harpoon Dash")
+                    {
+                        _harpoonDashFsm = fsm;
+                        break;
+                    }
+                }
+
+                _lastHarpoonState = null;
+            }
+
+            string? state = _harpoonDashFsm?.Fsm?.ActiveStateName;
+            bool enteredThrow = string.Equals(state, "Throw", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(_lastHarpoonState, "Throw", StringComparison.OrdinalIgnoreCase);
+            _lastHarpoonState = state;
+            if (!enteredThrow)
+            {
+                return;
+            }
+
+            if (hero.NailImbuement == null
+                || !VoltFilamentNailState.IsFlintslateImbuementActive(hero.NailImbuement, includeNailArt: false))
+            {
+                return;
+            }
+
+            Vector3 direction = hero.cState != null && hero.cState.facingRight
+                ? Vector3.right
+                : Vector3.left;
+            Vector3 center = hero.transform.position + direction * ClawlineParryForwardOffset;
+            VoltSlashFxState.SpawnParryThreadZapAt(center);
+            if (DebugLog)
+            {
+                _log?.LogInfo("[Dbg][Clawline] Parry Thread Zap spawned at harpoon throw");
+            }
+        }
+        catch (Exception e)
+        {
+            if (DebugLog)
+            {
+                _log?.LogInfo($"[Dbg][Clawline] harpoon throw zap failed: {e.GetType().Name}: {e.Message}");
+            }
+        }
     }
 
     /// <summary>
@@ -237,6 +419,7 @@ internal static class ClawlineFlintslateState
     {
         try
         {
+            MemorizeVanillaPoisonField(damager);
             if (suppressToolPoisonTicks)
             {
                 damager.OverridePoisonDamage(0);
@@ -272,13 +455,29 @@ internal static class ClawlineFlintslateState
             return true;
         }
 
-        if (PoisonDamageTicksField != null)
+        // Plain damagers: use the authored field captured before any override (the
+        // override writes this same field, so a later raw read would return 0).
+        MemorizeVanillaPoisonField(damager);
+        if (VanillaPoisonFields.TryGetValue(damager, out int authored))
         {
-            ticks = (int)PoisonDamageTicksField.GetValue(damager);
+            ticks = authored;
             return true;
         }
 
         return false;
+    }
+
+    private static void MemorizeVanillaPoisonField(DamageEnemies damager)
+    {
+        if (damager == null || VanillaPoisonFields.ContainsKey(damager))
+        {
+            return;
+        }
+
+        if (PoisonDamageTicksField?.GetValue(damager) is int authored)
+        {
+            VanillaPoisonFields[damager] = authored;
+        }
     }
 
     private static bool DoesNotAffectPoisonTicks(DamageEnemies damager)
@@ -361,7 +560,8 @@ internal static class ClawlineFlintslateState
             {
                 sb.Append(
                     $" harpoon(rep={Name(harpoon.RepresentingTool)} repTicks={harpoon.RepresentingTool?.PoisonDamageTicks}"
-                    + $" getterTicks={harpoon.PoisonDamageTicks} elem={harpoon.NailElement})");
+                    + $" getterTicks={harpoon.PoisonDamageTicks} elem={harpoon.NailElement}"
+                    + $" zapRep={harpoon.RepresentingTool?.ZapDamageTicks} zapGetter={harpoon.ZapDamageTicks})");
             }
 
             string signature = sb.ToString();
@@ -420,6 +620,8 @@ internal static class ClawlineFlintslatePatch
     {
         ChargeSlashFxWatcher.EnsureInitialized(__instance);
         ChargeSlashFxWatcher.Tick();
+        ClawlineFlintslateState.RefreshMissingTargets(__instance);
+        ClawlineFlintslateState.TickHarpoonThrow(__instance);
     }
 
     [HarmonyPostfix]

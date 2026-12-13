@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using BepInEx.Logging;
 using UnityEngine;
 
 namespace Silksong.FlintTweaks.Patches;
@@ -74,8 +73,6 @@ internal static class FlintstoneFxTweaks
         "Toolmaster",   // Architect crest
     };
 
-    private static HeroController? _hero;
-
     private static readonly Dictionary<string, CrestSettings> Settings = new();
 
     public static bool Enabled { get; set; }
@@ -84,20 +81,15 @@ internal static class FlintstoneFxTweaks
 
     public static void Reset(HeroController hero)
     {
-        _hero = hero;
+        // New hero instance: drop pristine snapshots keyed by the old hero's systems
+        // (destroyed-object keys would otherwise accumulate for the whole session).
+        Pristines.Clear();
     }
 
     public static void SetCrestSettings(string crest, CrestSettings settings)
     {
         Settings[crest] = settings;
     }
-
-    /// <summary>
-    /// True for a particle system belonging to a Flintslate charge slash, so the plain
-    /// and unmodded variants are left alone. Kept for backward compat - now delegates to
-    /// <see cref="IsImbuementTransform"/>.
-    /// </summary>
-    private static bool IsFlintstoneChargeFx(ParticleSystem ps) => IsImbuementTransform(ps.transform);
 
     /// <summary>
     /// Checks whether any ancestor is a Flintslate effect object.
@@ -314,20 +306,25 @@ internal static class FlintstoneFxTweaks
                 Mathf.CeilToInt(pristine.MaxParticles * settings.MaxParticlesMultiplier));
         }
 
-        // Always detach: the slash object is disabled when the animation ends, which would kill
-        // the particles we just extended.
-        if (snapshot.OriginalParent == null)
+        // Detach: the slash object is disabled when the animation ends, which would kill
+        // the particles we just extended. A parentless system has nothing to detach from,
+        // but it is still tracked below so the scaled lifetime/maxParticles above are
+        // restored by the runner instead of leaking for the life of the system.
+        if (snapshot.OriginalParent != null)
         {
-            return;
+            // World space keeps the particles where they are instead of snapping along with the hero
+            // once the parent transform stops being updated.
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+
+            // Park them under a holder that stays active.
+            Transform holder = FlintstoneFxRunner.GetOrCreateHolder();
+            ps.transform.SetParent(holder, worldPositionStays: true);
         }
-
-        // World space keeps the particles where they are instead of snapping along with the hero
-        // once the parent transform stops being updated.
-        main.simulationSpace = ParticleSystemSimulationSpace.World;
-
-        // Park them under a holder that stays active.
-        Transform holder = FlintstoneFxRunner.GetOrCreateHolder();
-        ps.transform.SetParent(holder, worldPositionStays: true);
+        else
+        {
+            // Ensure the runner instance exists so Track below can register the snapshot.
+            FlintstoneFxRunner.GetOrCreateHolder();
+        }
 
         FlintstoneFxRunner.Track(snapshot);
     }

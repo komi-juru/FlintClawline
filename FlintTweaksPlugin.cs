@@ -1,3 +1,4 @@
+using System;
 using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
@@ -18,9 +19,31 @@ public partial class FlintTweaksPlugin : BaseUnityPlugin
 
     internal static ConfigEntry<float>? DefaultMaxParticlesMultiplier { get; private set; }
 
+    internal static ConfigEntry<bool>? VoltNailEnabled { get; private set; }
+
+    internal static ConfigEntry<int>? VoltNailDamageTicks { get; private set; }
+
     private void Awake()
     {
         LogParticles = Config.Bind("Debug", "LogParticles", false);
+
+        // Bound before the FireEffect sections so [VoltFilament.Nail] sits above them
+        // in the generated config file (section order follows bind order).
+        VoltNailEnabled = Config.Bind(
+            "VoltFilament.Nail",
+            "Enabled",
+            true,
+            "While Volt Filament is equipped, present Flintslate's fire like poison (purple) "
+            + "and apply lightning ticks to plain nail attacks instead of fire damage.");
+
+        VoltNailDamageTicks = Config.Bind(
+            "VoltFilament.Nail",
+            "DamageTicks",
+            VoltFilamentNailState.DefaultDamageTicks,
+            new ConfigDescription(
+                "How many times the lightning tag ticks on a nail hit (0 disables it). "
+                + "Lower it if plain attacks feel too strong with Volt Filament equipped.",
+                new AcceptableValueRange<int>(0, 999)));
 
         DefaultLifetimeMultiplier = Config.Bind(DefaultSection, "LifetimeMultiplier", 1.1f);
 
@@ -33,11 +56,19 @@ public partial class FlintTweaksPlugin : BaseUnityPlugin
 
         FlintstoneFxTweaks.Enabled = AnyCrestEnabled();
 
-        // The watcher also drives the debug log, so keep it running whenever logging is on even
-        // if every multiplier is still at 1.
-        ChargeSlashFxWatcher.Enabled = FlintstoneFxTweaks.Enabled || LogParticles.Value;
+        // The watcher always runs: it drives the debug log, and its Tick also syncs the
+        // Volt charged-slash tint/zap conversion. The lifetime-detach tweak itself stays
+        // gated by FlintstoneFxTweaks.Enabled inside ApplyTo.
+        ChargeSlashFxWatcher.Enabled = true;
         ChargeSlashFxWatcher.DebugLog = LogParticles.Value;
         ChargeSlashFxWatcher.Init(Logger);
+        VoltFilamentNailState.Init(Logger);
+        VoltCastFxState.Init(Logger);
+        VoltBodyFxState.Init(Logger);
+        VoltSlashFxState.Init(Logger);
+        VoltIdleFxState.Init(Logger);
+        VoltHudEquipFxState.Init(Logger);
+        FsmDumper.Init(Logger);
         ClawlineFlintslateState.Init(Logger, LogParticles.Value);
 
         if (!FlintstoneFxTweaks.Enabled)
@@ -49,6 +80,14 @@ public partial class FlintTweaksPlugin : BaseUnityPlugin
 
         _harmony = Harmony.CreateAndPatchAll(typeof(ClawlineFlintslatePatch).Assembly, Id);
         Logger.LogInfo($"Plugin {Name} ({Id}) has loaded!");
+        Logger.LogInfo(
+            $"Volt Filament nail lightning: enabled={VoltNailEnabled.Value}, "
+            + $"ticks={VoltNailDamageTicks.Value}");
+        // Always logged (not gated on LogParticles) so a "no BURST-ALL in the log" report can be
+        // diagnosed from LogOutput.log alone: if this says False, the cfg edit never took effect.
+        Logger.LogInfo(
+            $"[Debug] LogParticles={LogParticles.Value} "
+            + "(BepInEx/config/silksong.firetweaks.cfg [Debug] LogParticles)");
     }
 
     /// <summary>
